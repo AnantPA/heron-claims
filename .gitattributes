@@ -1,0 +1,6 @@
+# Keep every text file LF in the repository and in checkouts, so the Linux containers build the same
+# way from a clone made on any OS.
+* text=auto eol=lf
+*.pdf binary
+*.png binary
+*.woff2 binary

@@ -1,0 +1,16 @@
+# Optional, for local development only (not needed to run the app):
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# Exposes MySQL, Redis and MinIO on the host so tests and tools can run outside containers.
+services:
+  mysql:
+    ports:
+      - "3307:3306"
+  redis:
+    ports:
+      - "6380:6379"
+  minio:
+    ports:
+      - "9002:9000"
+  mailpit:
+    ports:
+      - "1025:1025"

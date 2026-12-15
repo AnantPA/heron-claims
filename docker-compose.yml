@@ -1,0 +1,213 @@
+name: heron-claims
+
+# Shared settings for every container that runs the backend image. All configuration is
+# environment variables; on AWS these come from the task definition / secrets manager instead.
+x-backend-env: &backend-env
+  NODE_ENV: production
+  DATABASE_URL: mysql://heron:heron@mysql:3306/heron?allowPublicKeyRetrieval=true
+  REDIS_URL: redis://redis:6379
+  S3_ENDPOINT: http://minio:9000
+  S3_REGION: us-east-1
+  S3_BUCKET: heron-claims
+  S3_ACCESS_KEY_ID: heron
+  S3_SECRET_ACCESS_KEY: heron-minio-secret
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  SMTP_FROM: Heron Claims <no-reply@heron.local>
+  # Demo key for encrypting dates of birth at rest. Use a secret store in production.
+  DOB_ENCRYPTION_KEY: f97f42619c33010d5410bbf240d75d2da719a68c3ef70cf1a1097f047447efb9
+  PUBLIC_API_RATE_LIMIT_PER_MINUTE: "120"
+  # Webhooks may not reach private networks; the demo receiver is the one exception.
+  WEBHOOK_ALLOWED_HOSTS: webhook-sink
+  APP_BASE_URL: http://localhost:8080
+  LOG_LEVEL: info
+
+x-backend: &backend
+  build:
+    context: ./backend
+    target: runtime
+  image: heron-claims-backend:latest
+  restart: unless-stopped
+  depends_on:
+    mysql:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    minio:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+
+x-api: &api
+  <<: *backend
+  command: ["node", "dist/server.js"]
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health/ready"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+    start_period: 10s
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: heron-root
+      MYSQL_DATABASE: heron
+      MYSQL_USER: heron
+      MYSQL_PASSWORD: heron
+    command:
+      - --innodb-buffer-pool-size=512M
+      - --max-connections=500
+      - --innodb-flush-log-at-trx-commit=2
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -pheron-root --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # S3-compatible storage. The official minio/minio images are no longer published, so this is
+  # the community-maintained MinIO fork, pinned to a release. The app only talks S3 via the AWS SDK.
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    restart: unless-stopped
+    command: ["minio", "server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: heron
+      MINIO_ROOT_PASSWORD: heron-minio-secret
+    volumes:
+      - minio-data:/data
+    ports:
+      - "9090:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Local SMTP catcher: every email the app sends shows up at http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.35
+    restart: unless-stopped
+    ports:
+      - "8025:8025"
+
+  # One-shot: applies database migrations and creates the storage bucket, then exits.
+  migrate:
+    build:
+      context: ./backend
+      target: runtime
+    image: heron-claims-backend:latest
+    command: ["node", "dist/scripts/migrate.js"]
+    environment:
+      <<: *backend-env
+    restart: "no"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  api-1:
+    <<: *api
+    environment:
+      <<: *backend-env
+      INSTANCE_NAME: api-1
+
+  api-2:
+    <<: *api
+    environment:
+      <<: *backend-env
+      INSTANCE_NAME: api-2
+
+  worker:
+    <<: *backend
+    command: ["node", "dist/worker.js"]
+    environment:
+      <<: *backend-env
+      INSTANCE_NAME: worker
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9100/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+    image: heron-claims-frontend:latest
+    restart: unless-stopped
+
+  # Single entry point: http://localhost:8080 (app, /api, /public, /socket.io, /health, /metrics)
+  lb:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      api-1:
+        condition: service_healthy
+      api-2:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+
+  # Test tooling only (not part of the product): receives webhooks so they can be inspected at
+  # http://localhost:8090. The seed registers a webhook pointing here.
+  webhook-sink:
+    image: node:24-alpine
+    restart: unless-stopped
+    command: ["node", "/app/server.mjs"]
+    volumes:
+      - ./webhook-sink/server.mjs:/app/server.mjs:ro
+    ports:
+      - "8090:8090"
+
+  # Toolbox for the seed, the 200k load and the tests:  docker compose run --rm tools npm run seed
+  tools:
+    build:
+      context: ./backend
+      target: tools
+    image: heron-claims-tools:latest
+    # Always build from this checkout (quick, from cache) rather than try to pull or reuse a stale image.
+    pull_policy: build
+    profiles: ["tools"]
+    environment:
+      <<: *backend-env
+      NODE_ENV: test
+      TEST_DATABASE_URL: mysql://heron:heron@mysql:3306/heron_test?allowPublicKeyRetrieval=true
+      TEST_REDIS_URL: redis://redis:6379/1
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  mysql-data:
+  redis-data:
+  minio-data:

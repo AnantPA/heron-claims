@@ -1,0 +1,136 @@
+:root {
+  --heron-paper: #f5f7f6;
+  --heron-ink: #1e2b33;
+  --heron-line: #d6dedb;
+  --heron-head: #f0f3f2; /* table heads and quiet panel headers */
+}
+body {
+  background: var(--heron-paper);
+  color: var(--heron-ink);
+  font-feature-settings: 'tnum' 1; /* amounts, dates and references line up in columns */
+}
+::selection { background: var(--mantine-color-heron-1); color: var(--heron-ink); }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ref { font-weight: 650; letter-spacing: 0.01em; white-space: nowrap; }
+
+/* Plain text links only. Mantine components rendered as <a> (nav links, menu items, link buttons,
+   cards) keep their own colour and never underline on hover. */
+a:not([class*='mantine-']) { color: var(--mantine-color-heron-8); text-decoration: none; text-underline-offset: 2px; }
+a:not([class*='mantine-']):hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--mantine-color-heron-6); outline-offset: 2px; }
+
+/* Dropdowns open over white cards and tables: give them a visible edge as well as the theme shadow. */
+.mantine-Popover-dropdown { border-color: var(--heron-line); }
+
+/* Tables: a tinted head row separates the labels from the data. */
+.mantine-Table-thead { background: var(--heron-head); }
+.mantine-Table-th { color: #3d4d57; font-size: 13px; }
+.clickable-row { cursor: pointer; }
+tr[data-overdue='true'] > td { background: #fdf5f4; }
+tr[data-overdue='true']:hover > td { background: var(--mantine-color-brick-0); }
+
+/* App header brand: the heron mark on a heron tile, then the organisation after a rule. */
+.brand { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; border-radius: 6px; }
+.brand-mark { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; background: var(--mantine-color-heron-8); color: #fff; flex-shrink: 0; }
+.brand-org { padding-left: 12px; border-left: 1px solid var(--heron-line); }
+.nav-foot { border-top: 1px solid var(--heron-line); padding-top: 4px; }
+.brand-mark-lg { width: 44px; height: 44px; border-radius: 10px; }
+.login-page { background: linear-gradient(180deg, var(--mantine-color-heron-0) 0%, var(--heron-paper) 55%); }
+
+.pdf-frame { width: 100%; height: 72vh; min-height: 420px; border: 1px solid var(--heron-line); border-radius: 6px; background: white; }
+.mention { color: var(--mantine-color-heron-8); font-weight: 600; }
+
+/* Page header: title and description on the left, actions on the right; actions share a row on phones. */
+.page-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 24px; margin-bottom: var(--mantine-spacing-md); }
+.page-header-text { min-width: 0; }
+
+/* Filters: as many equal columns as fit, so the controls line up instead of wrapping raggedly. */
+.filter-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 4px 8px 4px 16px; border-bottom: 1px solid var(--heron-line); background: var(--heron-head); }
+.filter-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); align-items: end; padding: 12px 16px 16px; }
+
+/* A claim in the phone and tablet list: the whole card is the link. */
+.claim-card { display: block; color: inherit; text-decoration: none; transition: border-color 120ms ease-out, background-color 120ms ease-out; }
+.claim-card:hover { border-color: var(--mantine-color-heron-3); }
+.claim-card:active { background: var(--mantine-color-heron-0); }
+.claim-card[data-overdue='true'] { border-color: var(--mantine-color-brick-2); background: #fdf5f4; }
+.claim-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--mantine-spacing-xs); }
+.claim-cards-empty { grid-column: 1 / -1; }
+/* The claims table needs about 1280px beside the sidebar; below that the list shows as cards. */
+.claims-table-view { display: none; }
+@media (min-width: 80em) {
+  .claims-cards-view { display: none; }
+  .claims-table-view { display: flex; }
+}
+
+/* Where the claim is in its life: a stepped track. */
+.lifecycle { display: flex; gap: 0; align-items: stretch; }
+.lifecycle-step {
+  flex: 1; min-width: 0; padding: 6px 10px; font-size: 13px; color: #5b6b73; border-top: 4px solid var(--heron-line);
+}
+.lifecycle-step[data-state='done'] { border-top-color: var(--mantine-color-heron-6); color: var(--heron-ink); }
+.lifecycle-step[data-state='current'] { border-top-color: var(--mantine-color-heron-8); color: var(--heron-ink); font-weight: 650; }
+.lifecycle-step[data-state='denied'] { border-top-color: var(--mantine-color-brick-8); color: var(--mantine-color-brick-8); font-weight: 650; }
+.lifecycle-caption { display: none; }
+
+/* Key facts under the claim header. */
+.facts { display: flex; flex-wrap: wrap; gap: 12px 40px; }
+
+/* What the form says: label, value, and how sure the reading is. */
+.values-list { margin: 0; }
+.values-row { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 4px 16px; padding: 8px 0; border-bottom: 1px solid var(--mantine-color-gray-2); }
+.values-row:first-child { padding-top: 0; }
+.values-row dt { margin: 0; }
+.values-row dd { margin: 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px 12px; min-width: 0; }
+.values-row dd > :first-child { min-width: 0; overflow-wrap: anywhere; }
+
+.bar-track { background: #e7ecea; border-radius: 2px; height: 10px; position: relative; overflow: hidden; }
+.bar-fill { position: absolute; inset: 0 auto 0 0; border-radius: 2px; }
+
+/* Below desktop width (sidebar plus a wide table does not fit), list tables become one card per row;
+   each value keeps its column name beside it. */
+@media (max-width: 61.99em) {
+  .mantine-TableScrollContainer-scrollContainerInner:has(> .stack-table) { min-width: 0 !important; }
+  .stack-table thead { display: none; }
+  .stack-table, .stack-table tbody, .stack-table tr { display: block; width: 100%; }
+  .stack-table tr { padding: 10px 14px; border-bottom: 1px solid var(--heron-line); }
+  .stack-table tr:last-child { border-bottom: 0; }
+  .stack-table td { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0 8px; align-items: baseline; padding: 3px 0 !important; border: 0 !important; text-align: left !important; white-space: normal; }
+  .stack-table td::before { content: attr(data-label); font-size: 12px; color: var(--mantine-color-dimmed); grid-row: span 4; }
+  /* A cell with a second line (a time under a name, a note under a badge) keeps both in the value column. */
+  .stack-table td[data-label] > * { grid-column: 2; justify-self: start; max-width: 100%; min-width: 0; }
+  .stack-table td:not([data-label]) { grid-template-columns: minmax(0, 1fr); }
+  .stack-table td:not([data-label])::before { content: none; }
+  .stack-table td[data-primary] { grid-template-columns: minmax(0, 1fr); font-weight: 650; padding-bottom: 4px !important; }
+  .stack-table td[data-primary]::before { content: none; }
+  .stack-table td > .mantine-Group-root { justify-content: flex-start; }
+}
+
+@media (max-width: 47.99em) {
+  .page-header { align-items: stretch; }
+  .page-header-actions { width: 100%; }
+  .page-header-actions > * { flex: 1 1 auto; }
+
+  /* Filters fold away behind the "Filters" button on phones. */
+  .filter-grid:not([data-open='true']) { display: none; }
+  .filter-grid { grid-template-columns: 1fr; }
+
+  .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+  .values-row { grid-template-columns: minmax(0, 1fr); }
+  .pdf-frame { height: 60vh; min-height: 360px; }
+}
+
+@media (max-width: 35.99em) {
+  /* Five labelled steps don't fit a phone: keep the track, name only the current step under it. */
+  .lifecycle { gap: 4px; }
+  .lifecycle-step { padding: 0; height: 4px; border-top-width: 4px; }
+  .lifecycle-step .lifecycle-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .lifecycle-caption { display: block; }
+}
+
+@media (pointer: coarse) {
+  .mantine-Combobox-option { padding-block: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

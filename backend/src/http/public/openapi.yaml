@@ -1,0 +1,385 @@
+openapi: 3.1.0
+info:
+  title: Heron Claims public API
+  version: 1.0.0
+  description: |
+    API for partner systems (brokers, policy administration systems) to read claims, submit
+    claim forms and record payments.
+
+    **Authentication.** An Admin creates an API key in the app (API keys → Create key). Send it on
+    every request as `Authorization: Bearer hk_…` (or `X-API-Key: hk_…`). Read-only keys can only
+    call the `GET` operations; writes need a read-write key (otherwise `403 read_only_key`).
+    Revoked keys get `401`.
+
+    **Rate limit.** Each key may make **120 requests per 60-second window** (configurable by the
+    operator with `PUBLIC_API_RATE_LIMIT_PER_MINUTE`). Every response carries `RateLimit-Limit`,
+    `RateLimit-Remaining` and `RateLimit-Reset` (seconds until the window resets). Past the limit
+    the API answers `429` with a `Retry-After` header (seconds).
+
+    **Pagination.** `GET /claims` returns claims ordered by last change, oldest first. Pass the
+    `next_cursor` of a page as `cursor` to get the next one; `has_more` is false on the last page.
+    To keep a system in sync, remember the `updated_at` of the last claim you processed and next
+    time ask for `changed_since` a minute before it. A change that was being saved while you read
+    can carry a slightly earlier `updated_at`, and the overlap catches it; skip claims whose `id` and
+    `updated_at` you have already processed.
+
+    **Money and dates.** Amounts are decimal strings with two decimals in the organisation's
+    currency (e.g. `"18450.00"`). Times are ISO 8601 in UTC; dates are `YYYY-MM-DD`.
+
+    **Errors** have the shape `{"error": {"code": "…", "message": "…", "details": …}}`.
+
+    **Webhooks.** Admins register URLs in the app for `claim.status_changed`, `claim.approved`
+    and `claim.payment_recorded` (see the webhooks section). Each delivery is signed:
+    `Heron-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" using the webhook's secret>`.
+    Failed deliveries (no 2xx within 10 seconds) are retried with exponential backoff, up to 8 attempts.
+servers:
+  - url: http://localhost:8080/public/v1
+    description: Local Docker Compose
+security:
+  - bearerAuth: []
+  - apiKeyHeader: []
+tags:
+  - name: Claims
+paths:
+  /claims:
+    get:
+      tags: [Claims]
+      operationId: listClaims
+      summary: List claims
+      description: Claims of the key's organisation, ordered by `updated_at` then `id`, oldest first.
+      parameters:
+        - name: state
+          in: query
+          description: Only claims in these states (comma-separated).
+          schema: { type: string, example: 'approved,partly_paid' }
+        - name: changed_since
+          in: query
+          description: Only claims changed at or after this time.
+          schema: { type: string, format: date-time, example: '2026-10-01T00:00:00Z' }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          description: The `next_cursor` from the previous page.
+          schema: { type: string }
+      responses:
+        '200':
+          description: A page of claims.
+          headers: { $ref: '#/components/headers/RateLimitHeaders' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClaimPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    post:
+      tags: [Claims]
+      operationId: createClaim
+      summary: Submit a claim form
+      description: |
+        Uploads a claim form (PDF only, at most 10 MB). The claim is created in the `reported`
+        state with the time received; the form is read in the background (`processing_status`
+        goes from `pending` to `completed` or `failed`). Needs a read-write key.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: The claim form PDF.
+                external_reference:
+                  type: string
+                  maxLength: 100
+                  description: Your own reference for the claim, returned on the claim.
+      responses:
+        '201':
+          description: Claim created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Claim' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413':
+          description: The file is larger than 10 MB.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '415':
+          description: The file is not a PDF.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /claims/{id}:
+    get:
+      tags: [Claims]
+      operationId: getClaim
+      summary: Get one claim
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      responses:
+        '200':
+          description: The claim with its payments.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Claim'
+                  - type: object
+                    required: [payments]
+                    properties:
+                      payments:
+                        type: array
+                        items: { $ref: '#/components/schemas/Payment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /claims/{id}/payments:
+    post:
+      tags: [Claims]
+      operationId: recordPayment
+      summary: Record a payment
+      description: |
+        Records a payment on an `approved` or `partly_paid` claim. The payments on a claim can
+        never add up to more than `amount_payable`. The claim becomes `partly_paid`, or `settled`
+        when the payments reach the amount payable. Needs a read-write key.
+      parameters:
+        - $ref: '#/components/parameters/ClaimId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, payment_reference]
+              properties:
+                amount:
+                  type: string
+                  description: More than zero, at most two decimals.
+                  example: '1500.00'
+                payment_reference:
+                  type: string
+                  maxLength: 100
+                  description: Unique per claim (a repeat is refused with 409).
+                  example: BACS-2026-10-0042
+                date:
+                  type: string
+                  format: date
+                  description: Defaults to today in the organisation's timezone.
+      responses:
+        '201':
+          description: Payment recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [payment, claim]
+                properties:
+                  payment: { $ref: '#/components/schemas/Payment' }
+                  claim: { $ref: '#/components/schemas/Claim' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: |
+            `invalid_state` (the claim is not approved or partly paid) or
+            `duplicate_payment_reference`.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '422':
+          description: '`exceeds_payable`: the payment would take the total paid over the amount payable.'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /openapi.yaml:
+    get:
+      operationId: getOpenApi
+      summary: This document
+      security: []
+      responses:
+        '200':
+          description: OpenAPI description (YAML).
+          content:
+            application/yaml:
+              schema: { type: string }
+webhooks:
+  claim.status_changed:
+    post:
+      summary: A claim moved to another state
+      parameters:
+        - $ref: '#/components/parameters/SignatureHeader'
+        - $ref: '#/components/parameters/EventHeader'
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookEvent' }
+      responses:
+        '2XX': { description: Received. Anything else is retried. }
+  claim.approved:
+    post:
+      summary: A claim was approved (all required approvals given)
+      parameters:
+        - $ref: '#/components/parameters/SignatureHeader'
+        - $ref: '#/components/parameters/EventHeader'
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookEvent' }
+      responses:
+        '2XX': { description: Received. Anything else is retried. }
+  claim.payment_recorded:
+    post:
+      summary: A payment was recorded on a claim
+      parameters:
+        - $ref: '#/components/parameters/SignatureHeader'
+        - $ref: '#/components/parameters/EventHeader'
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookEvent' }
+      responses:
+        '2XX': { description: Received. Anything else is retried. }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: '`Authorization: Bearer hk_…`'
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+  parameters:
+    ClaimId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, minimum: 1 }
+    SignatureHeader:
+      name: Heron-Signature
+      in: header
+      required: true
+      description: '`t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">` with the webhook secret.'
+      schema: { type: string, example: 't=1792310400,v1=5f2b…' }
+    EventHeader:
+      name: Heron-Event
+      in: header
+      required: true
+      schema: { type: string, enum: [claim.status_changed, claim.approved, claim.payment_recorded] }
+  headers:
+    RateLimitHeaders:
+      RateLimit-Limit:
+        schema: { type: integer }
+      RateLimit-Remaining:
+        schema: { type: integer }
+      RateLimit-Reset:
+        description: Seconds until the window resets.
+        schema: { type: integer }
+  responses:
+    BadRequest:
+      description: The request is invalid (`validation_error`).
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: '`missing_api_key` or `invalid_api_key` (unknown or revoked).'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: '`read_only_key`: the operation needs a read-write key.'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: No such claim in your organisation.
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    RateLimited:
+      description: '`rate_limited`: too many requests for this key.'
+      headers:
+        Retry-After:
+          description: Seconds to wait.
+          schema: { type: integer }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: {}
+    ClaimState:
+      type: string
+      enum: [reported, in_assessment, information_requested, denied, approved, partly_paid, settled]
+    Money:
+      type: [string, 'null']
+      pattern: '^\d+\.\d{2}$'
+      example: '18450.00'
+    Claim:
+      type: object
+      required: [id, reference, state, received_at, acknowledgement_deadline, overdue, processing_status, updated_at]
+      properties:
+        id: { type: integer }
+        reference: { type: string, example: CLM-000123 }
+        state: { $ref: '#/components/schemas/ClaimState' }
+        external_reference: { type: [string, 'null'] }
+        received_at: { type: string, format: date-time }
+        acknowledgement_deadline: { type: string, format: date-time }
+        overdue: { type: boolean, description: Still reported after the acknowledgement deadline. }
+        acknowledged_at: { type: [string, 'null'], format: date-time }
+        processing_status: { type: string, enum: [pending, processing, completed, failed] }
+        policy_number: { type: [string, 'null'], description: The linked policy's number, else the one read from the form. }
+        policy_linked: { type: boolean }
+        policyholder_name: { type: [string, 'null'] }
+        incident_date: { type: [string, 'null'], format: date }
+        loss_type:
+          type: [string, 'null']
+          enum: [Water damage, Fire, Theft, Storm, Accidental damage, Other, null]
+        amount_claimed: { $ref: '#/components/schemas/Money' }
+        description: { type: [string, 'null'] }
+        approval_rule: { type: [string, 'null'], description: Name of the rule that decided the approvals. }
+        approvals_required: { type: [integer, 'null'] }
+        priority: { type: [string, 'null'], enum: [Low, Normal, High, Urgent, null] }
+        settlement_amount: { $ref: '#/components/schemas/Money' }
+        amount_payable: { $ref: '#/components/schemas/Money' }
+        amount_paid: { $ref: '#/components/schemas/Money' }
+        denial_reason: { type: [string, 'null'] }
+        approved_at: { type: [string, 'null'], format: date-time }
+        settled_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ClaimPage:
+      type: object
+      required: [data, has_more, next_cursor]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Claim' }
+        has_more: { type: boolean }
+        next_cursor: { type: [string, 'null'] }
+    Payment:
+      type: object
+      required: [id, claim_id, amount, date, reference, created_at]
+      properties:
+        id: { type: integer }
+        claim_id: { type: integer }
+        amount: { type: string, example: '1500.00' }
+        date: { type: string, format: date }
+        reference: { type: string }
+        created_at: { type: string, format: date-time }
+    WebhookEvent:
+      type: object
+      required: [id, type, createdAt, data]
+      properties:
+        id: { type: string, format: uuid, description: Event id (the same on every retry of this event). }
+        type: { type: string, enum: [claim.status_changed, claim.approved, claim.payment_recorded] }
+        createdAt: { type: string, format: date-time }
+        data:
+          type: object
+          required: [claim]
+          properties:
+            claim: { $ref: '#/components/schemas/Claim' }
+            previousState: { $ref: '#/components/schemas/ClaimState' }
+            newState: { $ref: '#/components/schemas/ClaimState' }
+            payment: { $ref: '#/components/schemas/Payment' }
